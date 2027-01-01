@@ -1,0 +1,13 @@
+# 排除后端源码、配置文件与文档，避免被静态资源目录公开访问
+worker.js
+wrangler.toml
+package.json
+package-lock.json
+netlify.toml
+README.md
+*.md
+.git
+.gitignore
+.assetsignore
+node_modules
+.DS_Store

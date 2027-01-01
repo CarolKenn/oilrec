@@ -100,6 +100,40 @@ npx serve .
 
 浏览器打开 http://localhost:5173 ，用开发者工具切到手机模拟（390 × 844）。
 
+## 部署到 Cloudflare Workers（可选：Workers KV 云端同步）
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/CarolKenn/oilrec)
+
+项目同时兼容**纯静态本地模式**（Netlify / 本地双击 / 任意静态托管）和 **Cloudflare Workers + KV 云同步模式**。
+部署到 Cloudflare Workers 后，前端启动时会自动探测 `/api/health`，检测到 `OILREC_KV` 绑定即启用自动同步，`localStorage` 仍作为本地缓存与离线兜底。
+
+### 方式一：一键部署按钮
+1. 点击上方 **Deploy to Cloudflare** 按钮，授权连接 GitHub 并按提示创建 Worker 与 `OILREC_KV` KV 命名空间。
+2. （强烈建议）在 Cloudflare Dashboard → Workers & Pages → `oilrec` → Settings → Variables and Secrets 中新增一个 Secret：
+   - 名称：`API_TOKEN`
+   - 值：自定义一段足够长的随机口令（公网部署若未设置 `API_TOKEN`，任何人访问 URL 均可读写 `/api/data`）。
+3. 部署完成后打开应用 →「我的 → 云端同步」，如设置了 `API_TOKEN`，点击「访问口令」输入即可（口令仅保存在当前设备浏览器 `localStorage` 中，不会随 JSON 备份导出）。
+
+### 方式二：Wrangler CLI 部署
+
+```bash
+# 1. 创建 KV 命名空间，将返回的 id 填入 wrangler.toml 的 [[kv_namespaces]] 中
+npm run kv:create
+
+# 2. （强烈建议）设置 API_TOKEN 访问口令
+npx wrangler secret put API_TOKEN
+
+# 3. 本地开发预览 / 发布上线
+npm run dev
+npm run deploy
+```
+
+后端接口（`worker.js`）：
+- `GET /api/health`：返回 `{ ok: true, kv: boolean, authRequired: boolean }`
+- `GET /api/data`：读取云端 JSON 备份（`Cache-Control: no-store`）
+- `PUT /api/data`：校验结构、日期、照片 URL 与体积上限（2 MB）后写入 `OILREC_KV`
+- 静态资源通过 `.assetsignore` 排除 `worker.js`、`wrangler.toml`、`package.json`、`README.md` 等非公开文件。
+
 ## 部署到 Netlify
 
 **方式一（拖拽）**：Netlify 控制台 → Sites → Add new site → Deploy manually，把本目录整个拖进去即可。

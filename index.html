@@ -246,9 +246,12 @@
         <textarea id="fNote" placeholder="编辑备注" rows="3"></textarea>
 
         <div class="photo-row">
-          <button type="button" class="photo-box" id="photoBox" data-action="pick-photo" aria-label="添加照片">
-            <svg class="ico"><use href="#i-plus"/></svg>
-          </button>
+          <div class="photo-wrap">
+            <button type="button" class="photo-box" id="photoBox" data-action="pick-photo" aria-label="添加照片">
+              <svg class="ico"><use href="#i-plus"/></svg>
+            </button>
+            <button type="button" class="photo-clear" id="photoClear" data-action="clear-photo" aria-label="删除照片" hidden>×</button>
+          </div>
           <input type="file" id="photoInput" accept="image/*" hidden />
         </div>
       </div>
@@ -324,6 +327,26 @@
       <button class="row-add" data-action="add-vehicle">＋ 添加车辆</button>
     </div>
 
+    <div class="card" id="cloudCard">
+      <h3 class="card-title">云端同步</h3>
+      <div class="row-list">
+        <div class="row">
+          <div class="row-main">
+            <b id="cloudStatusText">仅本地模式</b>
+            <span id="cloudSubText">未检测到云端接口，数据仅保存在当前浏览器</span>
+          </div>
+          <button type="button" class="me-switch" id="cloudSyncBtn" data-action="cloud-sync" hidden>立即同步</button>
+        </div>
+        <button type="button" class="row" id="cloudTokenBtn" data-action="cloud-token" hidden>
+          <div class="row-main">
+            <b>访问口令</b>
+            <span id="cloudTokenSub">仅保存在本机浏览器，不随 JSON 备份导出</span>
+          </div>
+          <svg class="ico ico-xs arrow"><use href="#i-chevron-right"/></svg>
+        </button>
+      </div>
+    </div>
+
     <div class="card">
       <h3 class="card-title">数据管理</h3>
       <div class="row-list">
@@ -370,9 +393,9 @@
           <button type="button" data-val="custom">自定义</button>
         </div>
         <div class="stats-ctrl" id="statsCtrl">
-          <button class="stats-nav" data-action="stats-prev" aria-label="上一期"><svg class="ico"><use href="#i-chevron-left"/></svg></button>
-          <b id="statsTitle">2026年11月</b>
-          <button class="stats-nav" data-action="stats-next" aria-label="下一期"><svg class="ico"><use href="#i-chevron-right"/></svg></button>
+          <button type="button" class="stats-nav" id="statsPrev" data-action="stats-prev" aria-label="上一期"><svg class="ico"><use href="#i-chevron-left"/></svg></button>
+          <button type="button" class="stats-title-btn" id="statsTitle" data-action="stats-pick-year" aria-label="选择年份">2026年11月</button>
+          <button type="button" class="stats-nav" id="statsNext" data-action="stats-next" aria-label="下一期"><svg class="ico"><use href="#i-chevron-right"/></svg></button>
         </div>
         <div class="custom-range stats-range" id="statsCustom" hidden>
           <input type="date" id="statsFrom" />

@@ -1,0 +1,16 @@
+name = "oilrec"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+[assets]
+directory = "./"
+binding = "ASSETS"
+run_worker_first = ["/api/*"]
+
+# 部署前请创建一个 Workers KV 命名空间，并将下方 id 替换为实际 ID：
+#   npx wrangler kv namespace create OILREC_KV
+# 然后在 Cloudflare Dashboard 或命令行设置可选访问口令（公网部署强烈建议设置）：
+#   npx wrangler secret put API_TOKEN
+[[kv_namespaces]]
+binding = "OILREC_KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
