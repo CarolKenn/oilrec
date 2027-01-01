@@ -26,6 +26,7 @@
       expanded: {},
       editing: null,
       photo: '',
+      photoRemoved: false,
       entryAuto: {},
       entryPreset: {},
       entrySeq: {},
@@ -59,6 +60,21 @@
       w.addEventListener('orientationchange', function () {
         setTimeout(function () { if (self.state.view === 'home') w.Views.home(); }, 320);
       });
+
+      // 静默探测 Cloudflare Workers KV 云端同步（纯静态环境无感降级为本地模式）
+      if (w.Oil && w.Oil.CloudSync) {
+        w.Oil.CloudSync.init({
+          onChange: function () {
+            if (self.state.view === 'me') w.Views.me();
+          },
+          onPulled: function () {
+            self.applyTheme();
+            self.initRanges();
+            self.initStats();
+            self.render();
+          }
+        });
+      }
     },
 
     initRanges: function () {
@@ -91,7 +107,14 @@
         var d = new Date(y, m, 1);
         st.ym = d.getFullYear() + '-' + U.pad2(d.getMonth() + 1);
       } else if (st.mode === 'year') {
-        st.year = String(+st.year + dir);
+        var years = Calc.years(Calc.index(Store.records()));
+        var minY = +years[years.length - 1];
+        var maxY = +years[0];
+        var nextY = parseInt(st.year, 10) + dir;
+        if (!isFinite(nextY)) nextY = maxY;
+        if (nextY < minY) nextY = minY;
+        if (nextY > maxY) nextY = maxY;
+        st.year = String(nextY);
       }
       w.Views.stats();
     },
@@ -112,6 +135,7 @@
       if (view === 'entry' && !this.state.editing && changed) {
         /* 从底部“加油”进入 = 新增；已经在记录页时点同一个 tab 不清空表单 */
         this.state.photo = '';
+        this.state.photoRemoved = false;
         w.Views.entry(null);
       }
       this.state.view = view;
@@ -155,13 +179,14 @@
         var act = el.dataset.action;
         if (act === 'go') {
           self.state.editing = null;
-          if (el.dataset.view === 'entry') self.state.photo = '';
+          if (el.dataset.view === 'entry') { self.state.photo = ''; self.state.photoRemoved = false; }
           self.go(el.dataset.view);
           return;
         }
         if (act === 'new-record') {
           self.state.editing = null;
           self.state.photo = '';
+          self.state.photoRemoved = false;
           w.Views.entry(null);
           self.go('entry');
           return;
@@ -187,7 +212,52 @@
         if (act === 'export-json') { self.closeAll(); w.Export.json(Store); self.toast('已导出 JSON 备份'); return; }
         if (act === 'import-file') { self.closeAll(); $('#importInput').click(); return; }
         if (act === 'clear-all') { self.closeAll(); self.clearAll(); return; }
+        if (act === 'cloud-sync') {
+          if (!w.Oil || !w.Oil.CloudSync) return;
+          self.toast('正在同步…');
+          w.Oil.CloudSync.syncNow().then(function (r) {
+            if (r && r.auth) {
+              self.toast('请先设置云端访问口令');
+              self.prompt('访问口令 (API_TOKEN)', w.Oil.CloudSync.getToken(), function (tk) {
+                w.Oil.CloudSync.setToken(tk);
+                w.Oil.CloudSync.syncNow().then(function (r2) {
+                  self.toast(r2 && r2.ok ? '已同步云端数据' : (r2 && r2.auth ? '访问口令不正确' : '同步失败'));
+                  if (self.state.view === 'me') w.Views.me();
+                });
+              });
+              return;
+            }
+            if (r && r.reason === 'local') self.toast('当前为纯静态本地模式');
+            else if (r && r.ok) self.toast('同步完成');
+            else self.toast('同步失败，已保留本地数据');
+            if (self.state.view === 'me') w.Views.me();
+          });
+          return;
+        }
+        if (act === 'cloud-token') {
+          if (!w.Oil || !w.Oil.CloudSync) return;
+          self.prompt('访问口令 (API_TOKEN)', w.Oil.CloudSync.getToken(), function (tk) {
+            w.Oil.CloudSync.setToken(tk);
+            self.toast('访问口令已保存，正在验证…');
+            w.Oil.CloudSync.syncNow().then(function (r) {
+              self.toast(r && r.ok ? '已连接云端并同步' : (r && r.auth ? '访问口令不正确' : '同步失败'));
+              if (self.state.view === 'me') w.Views.me();
+            });
+          });
+          return;
+        }
         if (act === 'pick-photo') { $('#photoInput').click(); return; }
+        if (act === 'clear-photo') {
+          self.state.photo = '';
+          self.state.photoRemoved = true;
+          var pbox = $('#photoBox');
+          pbox.classList.remove('has-photo');
+          pbox.style.backgroundImage = '';
+          pbox.innerHTML = '<svg class="ico"><use href="#i-plus"/></svg>';
+          var pclr = $('#photoClear');
+          if (pclr) pclr.hidden = true;
+          return;
+        }
         if (act === 'hint') { self.toast(el.dataset.hint || ''); return; }
         if (act === 'edit-engine') { self.openEngine(); return; }
         if (act === 'engine-cancel') { $('#engineModal').hidden = true; return; }
@@ -195,6 +265,10 @@
         if (act === 'stats-back') { self.go('me'); return; }
         if (act === 'stats-prev') { self.shiftStats(-1); return; }
         if (act === 'stats-next') { self.shiftStats(1); return; }
+        if (act === 'stats-pick-year') {
+          if (self.state.stats.mode === 'year') self.openRange('stats-year');
+          return;
+        }
         if (act === 'strip') {
           var box = $('#summaryStrip');
           box.scrollLeft += (+el.dataset.dir) * 150;
@@ -311,12 +385,15 @@
         var file = e.target.files && e.target.files[0];
         if (!file) return;
         self.compressImage(file, 900, 0.62).then(function (data) {
-          if (!data) { self.toast('图片处理失败'); return; }
+          if (!data || !U.isSafeImageDataUrl(data)) { self.toast('图片处理失败'); return; }
           self.state.photo = data;
+          self.state.photoRemoved = false;
           var box = $('#photoBox');
           box.classList.add('has-photo');
-          box.style.backgroundImage = 'url(' + data + ')';
+          box.style.backgroundImage = 'url("' + data + '")';
           box.innerHTML = '';
+          var clr = $('#photoClear');
+          if (clr) clr.hidden = false;
         });
         e.target.value = '';
       });
@@ -328,13 +405,18 @@
         w.Export.readFile(file, function (res) {
           if (res.error) { self.toast(res.error); return; }
           var n = res.records.length;
-          self.confirm('恢复数据', '将导入 ' + n + ' 条记录并替换当前车辆的全部记录，车辆与设置保留。', function () {
-            var ok = Store.importJSON(res.records);
+          var isFull = !!res.isFullBackup;
+          var desc = isFull
+            ? ('将恢复完整备份（含 ' + res.data.vehicles.length + ' 台车辆与 ' + n + ' 条记录），替换当前全部数据与设置。')
+            : ('将导入 ' + n + ' 条记录并替换当前车辆的全部记录，车辆与设置保留。');
+          self.confirm('恢复数据', desc, function () {
+            var ok = Store.importJSON(isFull ? res.data : res.records);
             if (!ok) { self.toast('文件中没有可用记录'); return; }
+            self.applyTheme();
             self.initRanges();
             self.initStats();
             self.render();
-            self.toast('已导入 ' + n + ' 条记录');
+            self.toast(isFull ? '已恢复完整备份' : ('已导入 ' + n + ' 条记录'));
           });
         });
         e.target.value = '';
@@ -465,7 +547,8 @@
       var rec = Store.record(id);
       if (!rec) return;
       this.state.editing = rec;
-      this.state.photo = rec.photo || '';
+      this.state.photo = U.isSafeImageDataUrl(rec.photo) ? rec.photo : '';
+      this.state.photoRemoved = false;
       w.Views.entry(rec);
       this.go('entry');
     },
@@ -486,24 +569,37 @@
       if (!odo) { self.toast('请填写当前里程'); return; }
       if (!volume) { self.toast('请填写加油量'); return; }
 
+      var dtKey = date + ' ' + time;
       var others = Store.records().filter(function (r) {
         return !self.state.editing || r.id !== self.state.editing.id;
-      }).sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
-      var prev = null;
-      others.forEach(function (r) { if (r.date <= date) prev = r; });
+      }).sort(function (a, b) {
+        var ka = String(a.date) + ' ' + String(a.time || '08:00');
+        var kb = String(b.date) + ' ' + String(b.time || '08:00');
+        return ka.localeCompare(kb) || (a.odometer - b.odometer);
+      });
+      var prev = null, next = null;
+      for (var i = 0; i < others.length; i++) {
+        var k = String(others[i].date) + ' ' + String(others[i].time || '08:00');
+        if (k <= dtKey) prev = others[i];
+        else { next = others[i]; break; }
+      }
       if (prev && odo <= prev.odometer) {
         self.toast('里程需大于 ' + U.shortDate(prev.date) + ' 的 ' + Math.round(prev.odometer) + ' 公里');
+        return;
+      }
+      if (next && odo >= next.odometer) {
+        self.toast('里程需小于 ' + U.shortDate(next.date) + ' 的 ' + Math.round(next.odometer) + ' 公里');
         return;
       }
       var dup = others.filter(function (r) { return Math.abs(r.odometer - odo) < 0.05; });
       if (dup.length) { self.toast('该里程已存在一条记录'); return; }
 
+      var hasPayInput = $('#fPayAmount').value.trim() !== '';
       if (!amount) amount = U.round(price * volume, 2);
-      if (!amount && payAmount) amount = U.round(payAmount + discount, 2);
+      if (!amount && hasPayInput) amount = U.round(payAmount + discount, 2);
       if (discount > amount) discount = U.round(amount, 2);   // 优惠不可能超过机显金额
-      if (!payAmount) payAmount = U.round(amount - discount, 2);
-      if (!payAmount) payAmount = amount;
-      if (!amount) amount = payAmount;
+      if (!hasPayInput) payAmount = U.round(amount - discount, 2);
+      if (!amount && hasPayInput) amount = payAmount;
       if (!payPrice && volume && payAmount) payPrice = U.round(payAmount / volume, 2);
       if (!price && volume && amount) price = U.round(amount / volume, 2);
       if (!price) price = payPrice;
@@ -526,13 +622,18 @@
         station: $('#fStation').value.trim(),
         fuelType: $('#fFuel').value,
         note: $('#fNote').value.trim(),
-        photo: self.state.photo || (self.state.editing ? self.state.editing.photo : '') || '',
+        photo: self.state.photoRemoved
+          ? ''
+          : (U.isSafeImageDataUrl(self.state.photo)
+            ? self.state.photo
+            : (self.state.editing && U.isSafeImageDataUrl(self.state.editing.photo) ? self.state.editing.photo : '')),
         createdAt: self.state.editing ? self.state.editing.createdAt : Date.now()
       };
 
       Store.saveRecord(rec);
       self.state.editing = null;
       self.state.photo = '';
+      self.state.photoRemoved = false;
       self.state.expanded[rec.id] = true;
       var r = self.state.ranges.list;
       if (r.type === 'year' && r.year !== date.slice(0, 4)) r.year = date.slice(0, 4);
@@ -546,11 +647,11 @@
       $('#vehicleList').innerHTML = db.vehicles.map(function (v) {
         var cur = v.id === db.currentVehicleId;
         return '<div class="vsheet-item">' +
-          '<button class="vsheet-pick" data-action="switch-vehicle" data-id="' + v.id + '">' +
+          '<button class="vsheet-pick" data-action="switch-vehicle" data-id="' + U.esc(v.id) + '">' +
           '<b>' + U.esc(v.name) + '</b>' +
           (cur ? '<span>当前</span><svg class="ico"><use href="#i-target"/></svg>' : '') +
           '</button>' +
-          '<button class="vsheet-edit" data-action="rename-vehicle" data-id="' + v.id + '" aria-label="重命名">' +
+          '<button class="vsheet-edit" data-action="rename-vehicle" data-id="' + U.esc(v.id) + '" aria-label="重命名">' +
           '<svg class="ico ico-xs"><use href="#i-edit"/></svg></button>' +
           '</div>';
       }).join('');
@@ -582,7 +683,11 @@
 
     addVehicle: function (name) {
       Store.addVehicle(name || '新车辆');
+      this.closeAll();
+      this.state.editing = null;
+      this.state.expanded = {};
       this.initRanges();
+      this.initStats();
       this.render();
       this.toast('已添加车辆');
     },
@@ -655,7 +760,7 @@
       var veh = Store.vehicle();
       if (!veh) return;
       Store.updateVehicle(veh.id, {
-        engine: { disp: ctx.disp, turbo: ctx.turbo, offset: Calc.clampOffset(ctx.offset) }
+        engine: { disp: Number(ctx.disp), turbo: ctx.turbo, offset: Calc.clampOffset(ctx.offset) }
       });
       $('#engineModal').hidden = true;
       this.render();
@@ -666,8 +771,11 @@
     openRange: function (scope) {
       this.closeAll();
       var items = Calc.index(Store.records());
-      var years = Calc.years(items).slice(0, 4);
-      var cur = this.state.ranges[scope] || { type: 'all' };
+      var years = Calc.years(items);
+      var isStatsYear = scope === 'stats-year';
+      var cur = isStatsYear
+        ? { type: 'year', year: String(this.state.stats.year || years[0]) }
+        : (this.state.ranges[scope] || { type: 'all' });
       this.state.rangeCtx = {
         scope: scope,
         type: cur.type || 'all',
@@ -678,9 +786,10 @@
       var ctx = this.state.rangeCtx;
 
       var html = years.map(function (y) {
-        return '<button class="chip" data-year="' + y + '">' + y + '年</button>';
+        var sy = U.esc(y);
+        return '<button class="chip" data-year="' + sy + '">' + sy + '年</button>';
       }).join('');
-      if (scope !== 'bar') {
+      if (scope !== 'bar' && !isStatsYear) {
         html += '<button class="chip" data-custom="1">自定义<span class="vip">VIP</span></button>';
         html += '<button class="chip" data-all="1">全部</button>';
       } else if (ctx.type !== 'year') {
@@ -735,7 +844,11 @@
       } else {
         range = { type: 'all' };
       }
-      this.state.ranges[ctx.scope] = range;
+      if (ctx.scope === 'stats-year') {
+        this.state.stats.year = String(range.year || this.state.stats.year);
+      } else {
+        this.state.ranges[ctx.scope] = range;
+      }
       this.closeAll();
       this.render();
     },

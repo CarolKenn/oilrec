@@ -149,18 +149,20 @@
         var valTxt = val === null ? '--' : (live ? '<i class="apx">≈</i>' : '') + v2(val);
         var unitTxt = r.cons !== null ? '升/百公里'
           : (live ? '估算' : (r.dist === null ? '起点' : (r.fullTank ? '待结算' : '未加满')));
-        return '<article class="rec' + (open ? ' open' : '') + '" data-id="' + r.id + '">' +
-          '<button class="rec-head" data-action="toggle-rec" data-id="' + r.id + '">' +
+        var safeId = U.esc(r.id);
+        var pa = U.pickPayAmount(r);
+        return '<article class="rec' + (open ? ' open' : '') + '" data-id="' + safeId + '">' +
+          '<button class="rec-head" data-action="toggle-rec" data-id="' + safeId + '">' +
             '<span class="rec-bar"></span>' +
-            '<span class="rec-date">' + U.slashDate(r.date) + '</span>' +
+            '<span class="rec-date">' + U.esc(U.slashDate(r.date)) + '</span>' +
             '<span class="' + cls + '">' + valTxt + '<em>' + unitTxt + '</em></span>' +
             '<span class="rec-odo">' + v1(r.odometer) + '<em>公里</em></span>' +
             '<svg class="ico ico-xs chev"><use href="#i-chevron-down"/></svg>' +
           '</button>' +
           '<div class="rec-body">' +
             '<div class="rec-detail">' +
-              '<div class="d-col"><b>' + v2(r.payAmount || r.amount) + '元</b>' +
-                '<span>' + (r.volume ? v2(U.round((r.payAmount || r.amount) / r.volume, 2)) : '--') + '元/升</span>' +
+              '<div class="d-col"><b>' + v2(pa) + '元</b>' +
+                '<span>' + (r.volume ? v2(U.round(pa / r.volume, 2)) : '--') + '元/升</span>' +
                 '<i>' + U.esc(r.fuelType || '95#汽油') + (r.station ? ' · ' + U.esc(r.station) : '') + '</i>' +
               '</div>' +
               '<div class="d-col" style="text-align:center"><b>+' + v2(r.volume) + '升</b>' +
@@ -169,10 +171,10 @@
               '<div class="d-col" style="text-align:right"><b>' + (r.dist === null ? '--' : '+' + v1(r.dist)) + '公里</b>' +
                 '<span>' + (r.fullTank ? '已跳枪' : '未跳枪') + '</span>' +
               '</div>' +
-              '<button class="rec-edit" data-action="edit-rec" data-id="' + r.id + '" aria-label="编辑">' +
+              '<button class="rec-edit" data-action="edit-rec" data-id="' + safeId + '" aria-label="编辑">' +
                 '<svg class="ico"><use href="#i-edit"/></svg></button>' +
             '</div>' +
-            '<div class="rec-sum" data-action="edit-rec" data-id="' + r.id + '">' +
+            '<div class="rec-sum" data-action="edit-rec" data-id="' + safeId + '">' +
               '<span>' + (r.costPerKm === null ? '--' : v2(r.costPerKm)) + '元/公里</span>' +
               '<span>' + (r.volume ? v2(r.volume) + '升' : '--') + '</span>' +
               '<span>' + (r.dist === null ? '--' : '+' + v2(r.dist) + '公里') + '</span>' +
@@ -208,9 +210,36 @@
         (off ? ' · 微调 ' + (off > 0 ? '+' : '−') + Math.abs(off).toFixed(1) : '');
       $('#refLowText').textContent = Number(Calc.refLow(veh)).toFixed(1) + ' 升/百公里';
 
+      // 云端同步状态（Cloudflare Workers KV）
+      var cs = w.Oil && w.Oil.CloudSync ? w.Oil.CloudSync.state : null;
+      var statusEl = $('#cloudStatusText');
+      var subEl = $('#cloudSubText');
+      var syncBtn = $('#cloudSyncBtn');
+      var tokenBtn = $('#cloudTokenBtn');
+      var tokenSub = $('#cloudTokenSub');
+      if (cs && statusEl && subEl) {
+        var map = {
+          local: ['仅本地模式', '未检测到云端接口，数据仅保存在当前浏览器'],
+          checking: ['检测中…', '正在检测 Cloudflare Workers KV 连接'],
+          syncing: ['同步中…', '正在与云端 Workers KV 同步数据'],
+          synced: ['已连接云端', cs.lastSync ? ('上次同步：' + U.slashDate(String(cs.lastSync).slice(0, 10)) + ' ' + String(cs.lastSync).slice(11, 16)) : 'Workers KV 已就绪，改动将自动同步'],
+          auth: ['需要访问口令', '服务端已启用 API_TOKEN 保护，请先设置访问口令'],
+          error: ['连接异常', cs.error || '暂时无法连接云端，已回退到本地存储']
+        };
+        var pair = map[cs.status] || map.local;
+        statusEl.textContent = pair[0];
+        subEl.textContent = pair[1];
+        if (syncBtn) syncBtn.hidden = !cs.supported;
+        if (tokenBtn) tokenBtn.hidden = !(cs.supported && (cs.authRequired || cs.status === 'auth' || w.Oil.CloudSync.getToken()));
+        if (tokenSub) tokenSub.textContent = w.Oil.CloudSync.getToken()
+          ? '已设置口令（仅存本机，不随 JSON 导出）'
+          : '点击设置口令（仅存本机，不随 JSON 导出）';
+      }
+
       // 车辆
-      $('#vehicleRows').innerHTML = db.vehicles.map(function (v) {        var cur = v.id === db.currentVehicleId;
-        return '<button class="row" data-action="switch-vehicle" data-id="' + v.id + '">' +
+      $('#vehicleRows').innerHTML = db.vehicles.map(function (v) {
+        var cur = v.id === db.currentVehicleId;
+        return '<button class="row" data-action="switch-vehicle" data-id="' + U.esc(v.id) + '">' +
           '<div class="row-main"><b>' + U.esc(v.name) + (cur ? ' · 当前' : '') + '</b>' +
           '<span>' + (cur ? '正在使用' : '点击切换') + '</span></div>' +
           (cur ? '<svg class="ico ico-xs" style="color:var(--acc)"><use href="#i-target"/></svg>' : '') +
@@ -264,15 +293,18 @@
       setSeg('#segLast', rec ? (rec.lastRecorded === false ? '0' : '1') : '1');
 
       var box = $('#photoBox');
-      if (rec && rec.photo) {
+      var clr = $('#photoClear');
+      var hasPhoto = !!(rec && U.isSafeImageDataUrl(rec.photo));
+      if (hasPhoto) {
         box.classList.add('has-photo');
-        box.style.backgroundImage = 'url(' + rec.photo + ')';
+        box.style.backgroundImage = 'url("' + rec.photo + '")';
         box.innerHTML = '';
       } else {
         box.classList.remove('has-photo');
         box.style.backgroundImage = '';
         box.innerHTML = '<svg class="ico"><use href="#i-plus"/></svg>';
       }
+      if (clr) clr.hidden = !hasPhoto;
 
       // 重置联动状态；编辑旧记录时，原有的实付数据视为“已填”，不会被联动覆盖
       var st = w.App.state;
@@ -318,10 +350,29 @@
       $('#statsCustom').hidden = !custom;
       $('#statsFrom').value = st.from || '';
       $('#statsTo').value = st.to || '';
+      var titleEl = $('#statsTitle');
+      var prevBtn = $('#statsPrev');
+      var nextBtn = $('#statsNext');
       if (st.mode === 'month') {
-        $('#statsTitle').textContent = st.ym.slice(0, 4) + '年' + (+st.ym.slice(5, 7)) + '月';
+        titleEl.textContent = st.ym.slice(0, 4) + '年' + (+st.ym.slice(5, 7)) + '月';
+        titleEl.classList.remove('clickable');
+        titleEl.disabled = true;
+        if (prevBtn) prevBtn.disabled = false;
+        if (nextBtn) nextBtn.disabled = false;
       } else if (st.mode === 'year') {
-        $('#statsTitle').textContent = st.year + '年';
+        var years = Calc.years(items);
+        var minY = +years[years.length - 1];
+        var maxY = +years[0];
+        var curY = parseInt(st.year, 10);
+        if (!isFinite(curY)) curY = maxY;
+        if (curY < minY) curY = minY;
+        if (curY > maxY) curY = maxY;
+        st.year = String(curY);
+        titleEl.innerHTML = U.esc(st.year) + '年<svg class="ico ico-xs"><use href="#i-chevron-down"/></svg>';
+        titleEl.classList.add('clickable');
+        titleEl.disabled = false;
+        if (prevBtn) prevBtn.disabled = curY <= minY;
+        if (nextBtn) nextBtn.disabled = curY >= maxY;
       }
 
       var s = Calc.summarize(items, range);
@@ -330,7 +381,7 @@
         if (!Calc.inRange(r, range)) return;
         count++;
         fuel += U.num(r.volume);
-        pay += U.num(r.payAmount) || U.num(r.amount);
+        pay += U.pickPayAmount(r);
         rows.push(r);
       });
       var avgPrice = fuel > 0 ? pay / fuel : null;
@@ -363,7 +414,7 @@
             '<span>' + U.shortDate(r.date) + '</span>' +
             '<span>' + v0(r.odometer) + '</span>' +
             '<span>' + v2(r.volume) + ' 升</span>' +
-            '<span class="acc">' + v2(r.payAmount || r.amount) + ' 元</span>' +
+            '<span class="acc">' + v2(U.pickPayAmount(r)) + ' 元</span>' +
             '</div>';
         }).join('');
         list.innerHTML = head + body;
@@ -375,7 +426,7 @@
           var b = buckets[key];
           b.n++;
           b.fuel += U.num(r.volume);
-          b.pay += U.num(r.payAmount) || U.num(r.amount);
+          b.pay += U.pickPayAmount(r);
         });
         order.sort().reverse();
         var head2 = '<div class="stats-row head"><span>月份</span><span>次数</span><span>加油量</span><span>金额</span></div>';

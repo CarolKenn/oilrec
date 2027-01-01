@@ -215,9 +215,10 @@
     [/日期|date/i, 'date'],
     [/总里程|当前里程|里程表|里程|odometer|mileage/i, 'odometer'],
     [/油耗|百公里|consumption/i, 'cons'],
+    [/实付单价|pay\s*price/i, 'payPrice'],
     [/机显单价|单价|油价|price/i, 'unitPrice'],
     [/加油量|油量|升数|volume|litre|liter/i, 'volume'],
-    [/实付|pay\s*amount|paid/i, 'payAmount'],
+    [/实付金额|实付|pay\s*amount|paid/i, 'payAmount'],
     [/优惠|减免|折扣|discount/i, 'discount'],
     [/机显金额|金额|费用|花费|amount|total/i, 'amount'],
     [/加油站|station/i, 'station'],
@@ -337,9 +338,11 @@
       var volume = U.num(cellOf(line, idx.volume));
       var unitPrice = U.num(cellOf(line, idx.unitPrice));
       var amount = U.num(cellOf(line, idx.amount));
-      var pay = U.num(cellOf(line, idx.payAmount));
+      var rawPay = idx.payAmount !== undefined ? cellOf(line, idx.payAmount) : '';
+      var hasPay = String(rawPay).trim() !== '';
+      var pay = hasPay ? U.num(rawPay) : 0;
       if (!amount) amount = U.round(volume * unitPrice, 2) || pay;
-      if (!pay) pay = amount;
+      if (!hasPay) pay = amount;
       if (!unitPrice && volume) unitPrice = U.round(amount / volume, 2);
       if (!volume && amount && unitPrice) volume = U.round(amount / unitPrice, 2);
 
@@ -404,11 +407,19 @@
     csv: function (store) {
       var veh = store.vehicle();
       var items = w.Oil.Calc.index(store.records());
+      function csvCell(v) {
+        var s = String(v === null || v === undefined ? '' : v);
+        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+      }
       var lines = ['加油日期,加油时间,当前里程(公里),机显单价(元/升),加油量(升),机显金额(元),实付金额(元),优惠(元),是否加满,加油站,燃油标号,油耗(升/百公里),备注'];
       items.forEach(function (r) {
-        lines.push([r.date, r.time, r.odometer, r.unitPrice, r.volume, r.amount, r.payAmount, r.discount,
-          r.fullTank ? '已跳枪' : '未跳枪', '"' + (r.station || '') + '"', r.fuelType || '',
-          r.cons === null ? '' : r.cons, '"' + String(r.note || '').replace(/"/g, '""') + '"'].join(','));
+        lines.push([
+          csvCell(r.date), csvCell(r.time), csvCell(r.odometer), csvCell(r.unitPrice),
+          csvCell(r.volume), csvCell(r.amount), csvCell(r.payAmount), csvCell(r.discount),
+          csvCell(r.fullTank ? '已跳枪' : '未跳枪'), csvCell(r.station || ''), csvCell(r.fuelType || ''),
+          csvCell(r.cons === null ? '' : r.cons), csvCell(r.note || '')
+        ].join(','));
       });
       download(new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }),
         '油耗记录_' + (veh ? veh.name : '') + '_' + stamp() + '.csv');
@@ -459,9 +470,11 @@
         if (/\.json$/.test(name)) {
           try {
             var obj = JSON.parse(text);
-            var list = obj.records || obj;
+            var isFull = !!(obj && !Array.isArray(obj) && obj.app === 'oilrec' &&
+              Array.isArray(obj.vehicles) && Array.isArray(obj.records));
+            var list = isFull ? obj.records : (obj && obj.records ? obj.records : obj);
             if (!Array.isArray(list)) return done({ error: 'JSON 中未找到记录数组' });
-            return done({ records: list });
+            return done({ data: obj, records: list, isFullBackup: isFull });
           } catch (e) {
             return done({ error: 'JSON 解析失败，请检查文件' });
           }

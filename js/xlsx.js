@@ -22,10 +22,13 @@
     var dst = new Uint8Array(Math.max(4096, src.length * 6));
     var dpos = 0;
 
+    var MAX_OUT = 64 * 1024 * 1024;
     function grow(n) {
       if (dpos + n <= dst.length) return;
+      if (dpos + n > MAX_OUT) throw new Error('解压后文件过大');
       var size = dst.length;
       while (size < dpos + n) size *= 2;
+      size = Math.min(size, MAX_OUT);
       var nd = new Uint8Array(size);
       nd.set(dst.subarray(0, dpos));
       dst = nd;
@@ -194,10 +197,13 @@
       var extraLen = dv.getUint16(p + 30, true);
       var cmtLen = dv.getUint16(p + 32, true);
       var lho = dv.getUint32(p + 42, true);
+      if (p + 46 + nameLen > u8.length) throw new Error('xlsx 目录损坏');
       var name = utf8(u8.subarray(p + 46, p + 46 + nameLen));
+      if (lho + 30 > u8.length) throw new Error('xlsx 文件头损坏');
       var lNameLen = dv.getUint16(lho + 26, true);
       var lExtraLen = dv.getUint16(lho + 28, true);
       var start = lho + 30 + lNameLen + lExtraLen;
+      if (start < lho || start + csize > u8.length) throw new Error('xlsx 数据区越界');
       var raw = u8.subarray(start, start + csize);
       if (name.slice(-1) !== '/') {
         if (method === 0) files[name] = raw;

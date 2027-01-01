@@ -20,7 +20,28 @@
   function round(n, d) {
     d = d === undefined ? 2 : d;
     var p = Math.pow(10, d);
-    return Math.round((n + 1e-9) * p) / p;
+    var eps = n < 0 ? -1e-9 : 1e-9;
+    var v = Math.round((n + eps) * p) / p;
+    return v === 0 ? 0 : v;
+  }
+  function isValidDateStr(s) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+    if (!m) return false;
+    var y = +m[1], mo = +m[2], d = +m[3];
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+    var dt = new Date(Date.UTC(y, mo - 1, d));
+    return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === mo && dt.getUTCDate() === d;
+  }
+  function isSafeImageDataUrl(s) {
+    return typeof s === 'string' && /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s);
+  }
+  function pickPayAmount(r) {
+    if (!r) return 0;
+    if (r.payAmount !== null && r.payAmount !== undefined && String(r.payAmount).trim() !== '') {
+      var v = num(r.payAmount);
+      if (isFinite(v) && v >= 0) return v;
+    }
+    return num(r.amount);
   }
   function fmt(n, d) {
     d = d === undefined ? 2 : d;
@@ -74,11 +95,15 @@
     if (a === null || b === null || b <= a) return null;
     return [a, b];
   }
-  // 一段 [a, b) 落在区间内的比例与重叠天数
+  // 一段 [a, b) 落在区间内的比例与重叠天数（同日多次加油不额外增加覆盖天数）
   function wseg(a, b, span) {
     var A = dnum(a), B = dnum(b);
     if (A === null) return null;
-    if (B === null || B <= A) B = A + 1;
+    if (B === null || B < A) B = A;
+    if (B === A) {
+      if (span && (A < span[0] || A >= span[1])) return null;
+      return { w: 1, days: 0 };
+    }
     if (!span) return { w: 1, days: B - A };
     var ov = Math.min(B, span[1]) - Math.max(A, span[0]);
     if (ov <= 0) return null;
@@ -170,14 +195,15 @@
         };
       });
       if (!this.vehicle()) db.currentVehicleId = db.vehicles[0].id;
-      db.records = db.records.filter(function (r) { return r && r.date; }).map(function (r) {
+      db.records = db.records.filter(function (r) { return r && isValidDateStr(r.date); }).map(function (r) {
         r.volume = num(r.volume);
         r.amount = num(r.amount);
-        r.payAmount = num(r.payAmount) || r.amount;
+        r.payAmount = pickPayAmount(r);
         r.unitPrice = num(r.unitPrice);
         r.discount = num(r.discount);
         r.odometer = num(r.odometer);
         r.fullTank = r.fullTank !== false;
+        r.photo = isSafeImageDataUrl(r.photo) ? r.photo : '';
         r.vehicleId = r.vehicleId || db.currentVehicleId;
         return r;
       });
@@ -191,9 +217,13 @@
       }
     },
 
-    persist: function () {
+    persist: function (opts) {
+      var skipPush = opts && opts.skipPush;
       try {
         localStorage.setItem(KEY, JSON.stringify(this.db));
+        if (!skipPush && w.Oil && w.Oil.CloudSync) {
+          w.Oil.CloudSync.schedulePush();
+        }
         return true;
       } catch (e) {
         if (w.App && w.App.toast) w.App.toast('本地存储空间不足，建议先导出备份并清理照片');
@@ -290,35 +320,78 @@
       }, null, 2);
     },
 
-    importJSON: function (obj) {
+    importJSON: function (obj, opts) {
+      var persistOpts = opts && opts.skipPush ? { skipPush: true } : undefined;
       if (!obj) return false;
-      var list = obj.records || (Array.isArray(obj) ? obj : null);
-      if (!list) return false;
-      var vid = this.db.currentVehicleId;
-      var cleaned = list.filter(function (r) { return r && r.date; }).map(function (r) {
+      var isFullBackup = !Array.isArray(obj) && obj.app === 'oilrec' &&
+        Array.isArray(obj.vehicles) && Array.isArray(obj.records);
+      function cleanRecord(r, fallbackVid, validVids) {
+        var rvid = (validVids && validVids[r.vehicleId]) ? String(r.vehicleId) : fallbackVid;
         return {
-          id: r.id || uid(),
-          vehicleId: vid,
-          date: r.date,
-          time: r.time || '08:00',
+          id: String(r.id || uid()),
+          vehicleId: rvid,
+          date: String(r.date),
+          time: String(r.time || '08:00'),
           odometer: num(r.odometer),
           unitPrice: num(r.unitPrice),
           volume: num(r.volume),
           amount: num(r.amount),
           discount: num(r.discount),
           payPrice: num(r.payPrice),
-          payAmount: num(r.payAmount) || num(r.amount),
+          payAmount: pickPayAmount(r),
           fullTank: r.fullTank !== false,
           warnLight: !!r.warnLight,
           lastRecorded: r.lastRecorded !== false,
-          station: r.station || '',
-          fuelType: r.fuelType || '95#汽油',
-          note: r.note || '',
-          photo: r.photo || '',
+          station: String(r.station || ''),
+          fuelType: String(r.fuelType || '95#汽油'),
+          note: String(r.note || ''),
+          photo: isSafeImageDataUrl(r.photo) ? r.photo : '',
           createdAt: r.createdAt || Date.now()
         };
-      });
+      }
+      if (isFullBackup) {
+        var vMap = {};
+        var vehicles = obj.vehicles.filter(function (v) { return v && v.id; }).map(function (v) {
+          var id = String(v.id);
+          vMap[id] = true;
+          var e = v.engine || {};
+          return {
+            id: id,
+            name: String(v.name || '默认车辆'),
+            plate: String(v.plate || ''),
+            model: String(v.model || ''),
+            engine: {
+              disp: num(e.disp) || 2.0,
+              turbo: !!e.turbo,
+              offset: clampOffset(e.offset)
+            }
+          };
+        });
+        if (!vehicles.length) return false;
+        var defaultVid = vMap[obj.currentVehicleId] ? String(obj.currentVehicleId) : vehicles[0].id;
+        var restored = obj.records
+          .filter(function (r) { return r && isValidDateStr(r.date); })
+          .map(function (r) { return cleanRecord(r, defaultVid, vMap); });
+        this.db.settings = Object.assign({ theme: 'light', accent: 'green' }, obj.settings || {});
+        this.db.vehicles = vehicles;
+        this.db.currentVehicleId = defaultVid;
+        this.db.records = restored;
+        this.db.seedCleaned = true;
+        this.migrate();
+        return this.persist(persistOpts);
+      }
+      var list = obj.records || (Array.isArray(obj) ? obj : null);
+      if (!list) return false;
+      var vid = this.db.currentVehicleId;
+      var cleaned = list
+        .filter(function (r) { return r && isValidDateStr(r.date); })
+        .map(function (r) { return cleanRecord(r, vid, null); });
       if (!cleaned.length) return false;
+      if (persistOpts) {
+        var curVid = this.db.currentVehicleId;
+        this.db.records = this.db.records.filter(function (r) { return r.vehicleId !== curVid; }).concat(cleaned);
+        return this.persist(persistOpts);
+      }
       this.replaceRecords(cleaned);
       return true;
     }
@@ -469,9 +542,10 @@
       if (!rows.length) return out;
       var segD = 0, segF = 0, cover = 0;
       rows.forEach(function (r) {
-        out.cost += num(r.payAmount) || num(r.amount);
+        var pa = pickPayAmount(r);
+        out.cost += pa;
         out.fuel += num(r.volume);
-        out.discount += Math.max(0, num(r.amount) - (num(r.payAmount) || num(r.amount)));
+        out.discount += Math.max(0, num(r.amount) - pa);
       });
 
       // 里程 / 油量按时间分摊：跨年、跨月的那一段，按落在区间内的天数比例切给两边
@@ -528,7 +602,7 @@
         if (String(r.date).slice(0, 4) !== String(year)) return;
         var m = parseInt(String(r.date).slice(5, 7), 10);
         if (m >= 1 && m <= 12) {
-          arr[m - 1].value += num(r.payAmount) || num(r.amount);
+          arr[m - 1].value += pickPayAmount(r);
           arr[m - 1].count++;
         }
       });
@@ -537,11 +611,17 @@
     },
 
     years: function (items) {
-      var set = {};
-      items.forEach(function (r) { set[String(r.date).slice(0, 4)] = 1; });
-      var list = Object.keys(set).sort().reverse();
-      var cy = String(new Date().getFullYear());
-      if (list.indexOf(cy) < 0) list.unshift(cy);
+      var cy = new Date().getFullYear();
+      var minY = cy, maxY = cy;
+      (items || []).forEach(function (r) {
+        var ys = String((r && r.date) || '').slice(0, 4);
+        if (!/^\d{4}$/.test(ys)) return;
+        var y = parseInt(ys, 10);
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      });
+      var list = [];
+      for (var y = maxY; y >= minY; y--) list.push(String(y));
       return list;
     },
 
@@ -596,15 +676,237 @@
     REF_DISPS: REF_DISPS
   };
 
+  /* ---------------- 可选云端同步（Cloudflare Workers KV） ---------------- */
+  var TOKEN_KEY = 'oilrec.api_token';
+  var CloudSync = {
+    state: {
+      supported: false,
+      enabled: false,
+      status: 'local',   // local | checking | synced | syncing | auth | error
+      authRequired: false,
+      lastSync: '',
+      busy: false,
+      error: ''
+    },
+    _timer: null,
+    _onChange: null,
+    _onPulled: null,
+
+    getToken: function () {
+      try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
+    },
+    setToken: function (t) {
+      try {
+        var v = String(t || '').trim();
+        if (v) localStorage.setItem(TOKEN_KEY, v);
+        else localStorage.removeItem(TOKEN_KEY);
+      } catch (e) { /* noop */ }
+    },
+    _headers: function (extra) {
+      var h = Object.assign({}, extra || {});
+      var tk = this.getToken();
+      if (tk) h['Authorization'] = 'Bearer ' + tk;
+      return h;
+    },
+    _notify: function () {
+      if (typeof this._onChange === 'function') this._onChange(this.state);
+    },
+    _fetchWithTimeout: function (url, opts, ms) {
+      var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { try { ctrl.abort(); } catch (e) { /* noop */ } }, ms || 3000) : null;
+      var reqOpts = Object.assign({ cache: 'no-store' }, opts || {});
+      if (ctrl) reqOpts.signal = ctrl.signal;
+      return fetch(url, reqOpts).then(function (res) {
+        if (timer) clearTimeout(timer);
+        return res;
+      }, function (err) {
+        if (timer) clearTimeout(timer);
+        throw err;
+      });
+    },
+
+    init: function (handlers) {
+      handlers = handlers || {};
+      this._onChange = handlers.onChange || null;
+      this._onPulled = handlers.onPulled || null;
+      var self = this;
+      return this.probe().then(function (ok) {
+        if (!ok) return false;
+        return self.pull({ pushIfEmpty: true });
+      });
+    },
+
+    probe: function () {
+      var self = this;
+      if (typeof fetch !== 'function' || (typeof location !== 'undefined' && location.protocol === 'file:')) {
+        this.state.supported = false;
+        this.state.enabled = false;
+        this.state.status = 'local';
+        this._notify();
+        return Promise.resolve(false);
+      }
+      this.state.status = 'checking';
+      return this._fetchWithTimeout('/api/health', { method: 'GET' }, 2500)
+        .then(function (res) {
+          if (!res.ok) return null;
+          var ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (ct.indexOf('application/json') < 0) return null;
+          return res.json();
+        })
+        .then(function (info) {
+          if (!info || !info.ok || !info.kv) {
+            self.state.supported = false;
+            self.state.enabled = false;
+            self.state.status = 'local';
+            self.state.authRequired = false;
+            self._notify();
+            return false;
+          }
+          self.state.supported = true;
+          self.state.enabled = true;
+          self.state.authRequired = !!info.authRequired;
+          self.state.status = 'synced';
+          self.state.error = '';
+          self._notify();
+          return true;
+        })
+        .catch(function () {
+          self.state.supported = false;
+          self.state.enabled = false;
+          self.state.status = 'local';
+          self._notify();
+          return false;
+        });
+    },
+
+    pull: function (opts) {
+      opts = opts || {};
+      var self = this;
+      if (!this.state.enabled) return Promise.resolve({ ok: false, reason: 'local' });
+      this.state.busy = true;
+      this.state.status = 'syncing';
+      this._notify();
+      return this._fetchWithTimeout('/api/data', {
+        method: 'GET',
+        headers: this._headers()
+      }, 6000)
+        .then(function (res) {
+          if (res.status === 401) {
+            self.state.busy = false;
+            self.state.authRequired = true;
+            self.state.status = 'auth';
+            self.state.error = '需要访问口令';
+            self._notify();
+            return { ok: false, auth: true };
+          }
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json().then(function (body) {
+            self.state.busy = false;
+            if (body && body.exists && body.data) {
+              var ok = Store.importJSON(body.data, { skipPush: true });
+              self.state.status = ok ? 'synced' : 'error';
+              self.state.lastSync = body.data.updatedAt || new Date().toISOString();
+              self.state.error = ok ? '' : '云端数据解析失败';
+              self._notify();
+              if (ok && typeof self._onPulled === 'function') self._onPulled(body.data);
+              return { ok: ok, pulled: ok };
+            }
+            // 云端尚无数据：若本地已有记录且允许，自动首次上传
+            if (opts.pushIfEmpty && Store.db && Store.db.records && Store.db.records.length) {
+              return self.push();
+            }
+            self.state.status = 'synced';
+            self.state.error = '';
+            self._notify();
+            return { ok: true, empty: true };
+          });
+        })
+        .catch(function (err) {
+          self.state.busy = false;
+          self.state.status = 'error';
+          self.state.error = (err && err.message) || '网络异常';
+          self._notify();
+          return { ok: false, error: self.state.error };
+        });
+    },
+
+    push: function () {
+      var self = this;
+      if (!this.state.enabled) return Promise.resolve({ ok: false, reason: 'local' });
+      this.state.busy = true;
+      this.state.status = 'syncing';
+      this._notify();
+      return this._fetchWithTimeout('/api/data', {
+        method: 'PUT',
+        headers: this._headers({ 'Content-Type': 'application/json' }),
+        body: Store.exportJSON()
+      }, 8000)
+        .then(function (res) {
+          if (res.status === 401) {
+            self.state.busy = false;
+            self.state.authRequired = true;
+            self.state.status = 'auth';
+            self.state.error = '需要访问口令';
+            self._notify();
+            return { ok: false, auth: true };
+          }
+          if (!res.ok) {
+            return res.json().catch(function () { return {}; }).then(function (j) {
+              throw new Error((j && j.error) || ('HTTP ' + res.status));
+            });
+          }
+          return res.json().then(function (body) {
+            self.state.busy = false;
+            self.state.status = 'synced';
+            self.state.lastSync = (body && body.updatedAt) || new Date().toISOString();
+            self.state.error = '';
+            self._notify();
+            return { ok: true, pushed: true, updatedAt: self.state.lastSync };
+          });
+        })
+        .catch(function (err) {
+          self.state.busy = false;
+          self.state.status = 'error';
+          self.state.error = (err && err.message) || '上传失败';
+          self._notify();
+          return { ok: false, error: self.state.error };
+        });
+    },
+
+    schedulePush: function () {
+      var self = this;
+      if (!this.state.enabled) return;
+      clearTimeout(this._timer);
+      this._timer = setTimeout(function () {
+        self.push();
+      }, 800);
+    },
+
+    syncNow: function () {
+      var self = this;
+      if (!this.state.supported) {
+        return this.probe().then(function (ok) {
+          if (!ok) return { ok: false, reason: 'local' };
+          return self.pull({ pushIfEmpty: true });
+        });
+      }
+      return this.pull({ pushIfEmpty: true });
+    }
+  };
+
   w.Oil = {
     KEY: KEY,
+    TOKEN_KEY: TOKEN_KEY,
     FUELS: FUELS,
     Store: Store,
     Calc: Calc,
+    CloudSync: CloudSync,
     util: {
       pad2: pad2, todayStr: todayStr, nowTime: nowTime, uid: uid, num: num,
       round: round, fmt: fmt, esc: esc, parseDate: parseDate,
-      daysBetween: daysBetween, shortDate: shortDate, slashDate: slashDate
+      daysBetween: daysBetween, shortDate: shortDate, slashDate: slashDate,
+      isValidDateStr: isValidDateStr, isSafeImageDataUrl: isSafeImageDataUrl,
+      pickPayAmount: pickPayAmount
     }
   };
 })(window);
